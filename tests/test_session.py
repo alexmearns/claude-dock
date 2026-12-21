@@ -5,6 +5,7 @@ import tempfile
 import threading
 import time
 import unittest
+import unittest.mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -98,3 +99,19 @@ class SessionLifecycleTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SessionEnvTests(unittest.TestCase):
+    def test_frozen_dock_drops_its_own_tcl_and_bootloader_vars(self):
+        import dock
+        keep = {"PATH": "x", "TCL_LIBRARY": "t", "TK_LIBRARY": "k", "_PYI_ARCHIVE_FILE": "a"}
+        with unittest.mock.patch.dict(os.environ, keep), unittest.mock.patch.object(sys, "frozen", True, create=True):
+            env = dock._session_env()
+        self.assertEqual(env["PATH"], "x")
+        for k in ("TCL_LIBRARY", "TK_LIBRARY", "_PYI_ARCHIVE_FILE"):
+            self.assertNotIn(k, env)
+
+    def test_source_run_keeps_users_tcl_library(self):
+        import dock
+        with unittest.mock.patch.dict(os.environ, {"TCL_LIBRARY": "mine"}):
+            self.assertEqual(dock._session_env()["TCL_LIBRARY"], "mine")

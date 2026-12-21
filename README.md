@@ -39,6 +39,7 @@ That's it. Nothing else is touched.
 - **No network calls.** The app never contacts a server.
 - **No analytics, no telemetry, no crash reporting.** None.
 - **No keylogging.** On Windows, the app polls `GetAsyncKeyState` for the Enter key only, at ~20Hz, to detect when you send a message in a dock-owned terminal. It doesn't read key contents or inspect other windows. The source is ~20 lines — see `start_enter_watcher` in `dock.py`.
+- **Shortcuts (Windows).** Ctrl+Alt+0 shows or hides the dock. Ctrl+Alt+1 to 9 switch to the numbered session. Ctrl+Alt+N or Ctrl+Alt+numpad + starts a new session. Top-row and numpad digits both work. These are registered with `RegisterHotKey`, so the app only hears these key combos. See `start_hotkeys` in `dock.py`.
 - **No hidden processes.** The only running process is the dock window itself, plus the terminal processes you explicitly start via the + button.
 - **All config lives under `~/.claude-dock/` or `~/.claude/settings.json`.** You can read it, edit it, or delete it at any time.
 
