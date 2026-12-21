@@ -176,9 +176,8 @@ if IS_WIN:
             return
         _u32.ShowWindow(hwnd, 5)
         _u32.ShowWindow(hwnd, 9)
-        _u32.keybd_event(0x12, 0, 0, 0)
+        # No fake Alt tap: with Ctrl+Alt held it freezes the window in menu mode.
         _u32.SetForegroundWindow(hwnd)
-        _u32.keybd_event(0x12, 0, 2, 0)
 
 else:
     def _all_hwnds():                return set()
@@ -517,6 +516,16 @@ def _find_linux_terminal(preferred):
     return ["xterm", "-e"], False
 
 
+def _session_env():
+    """Environment for terminals, minus the frozen dock's own Tcl and bootloader paths."""
+    env = dict(os.environ)
+    if getattr(sys, "frozen", False):
+        for k in list(env):
+            if k in ("TCL_LIBRARY", "TK_LIBRARY") or k.startswith("_PYI_"):
+                del env[k]
+    return env
+
+
 class Session:
     def __init__(self, config: Config):
         self.id       = uuid.uuid4().hex[:8]
@@ -621,7 +630,7 @@ class Session:
                 )
                 self._proc = subprocess.Popen(
                     f'cmd.exe /K {cmd_line}',
-                    creationflags=subprocess.CREATE_NEW_CONSOLE,
+                    creationflags=subprocess.CREATE_NEW_CONSOLE, env=_session_env(),
                 )
             elif t == "powershell":
                 # Single-quoted values avoid inner double quotes so the outer
@@ -635,17 +644,17 @@ class Session:
                 )
                 self._proc = subprocess.Popen(
                     f'powershell.exe -NoExit -ExecutionPolicy Bypass -Command "{ps_line}"',
-                    creationflags=subprocess.CREATE_NEW_CONSOLE,
+                    creationflags=subprocess.CREATE_NEW_CONSOLE, env=_session_env(),
                 )
             elif t == "git_bash":
                 self._proc = subprocess.Popen(
                     [_find_git_bash(), "--login", "-i", self._sh()],
-                    creationflags=subprocess.CREATE_NEW_CONSOLE,
+                    creationflags=subprocess.CREATE_NEW_CONSOLE, env=_session_env(),
                 )
             elif t == "wsl":
                 self._proc = subprocess.Popen(
                     ["wsl", "bash", self._sh()],
-                    creationflags=subprocess.CREATE_NEW_CONSOLE,
+                    creationflags=subprocess.CREATE_NEW_CONSOLE, env=_session_env(),
                 )
 
             threading.Thread(target=self._capture_hwnd, args=(before,), daemon=True).start()
@@ -673,9 +682,9 @@ class Session:
             os.chmod(sh, 0o755)
             cmd, gnome_style = _find_linux_terminal(t)
             if gnome_style:
-                subprocess.Popen(cmd + ["bash", sh])
+                subprocess.Popen(cmd + ["bash", sh], env=_session_env())
             else:
-                subprocess.Popen(cmd + [sh])
+                subprocess.Popen(cmd + [sh], env=_session_env())
 
         threading.Thread(target=self._watch, daemon=True).start()
 
@@ -833,6 +842,10 @@ class Card(tk.Frame):
         row = tk.Frame(self, bg=C["bg"])
         row.pack(fill=tk.X)
 
+        self._num = tk.Label(row, text="", fg=C["dim"], bg=C["bg"],
+                              font=(_FONT, 9, "bold"))
+        self._num.pack(side=tk.LEFT, padx=(0, 5))
+
         self._dot = tk.Label(row, text=self._DOT["running"],
                               fg=C[self._CLR["running"]], bg=C["bg"],
                               font=(_FONT, 10))
@@ -855,7 +868,7 @@ class Card(tk.Frame):
 
         tk.Frame(self, bg=C["surface"], height=1).pack(fill=tk.X, pady=(5, 0))
 
-        for w in [self, row, self._dot, self._lbl, self._sub]:
+        for w in [self, row, self._num, self._dot, self._lbl, self._sub]:
             w.bind("<Button-1>", lambda e: self._s.focus())
             w.configure(cursor="hand2")
 
@@ -1047,6 +1060,34 @@ def start_enter_watcher(get_cards):
 
     threading.Thread(target=_loop, daemon=True).start()
 
+# ── Global hotkeys: Ctrl+Alt+0 shows/hides the dock, 1-9 focus a session, N starts one
+
+NEW_SESSION = 10
+
+def start_hotkeys(on_key):
+    """Call on_key(n) on Ctrl+Alt+digit, or on_key(NEW_SESSION) on Ctrl+Alt+N or numpad + (Windows only)."""
+    if not IS_WIN:
+        return
+    from ctypes import wintypes
+    MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, WM_HOTKEY = 0x1, 0x2, 0x4000, 0x0312
+
+    def _loop():
+        # RegisterHotKey binds to the calling thread, so it must share the message loop.
+        keys = [(n, vk, str(n)) for n in range(10) for vk in (0x30 + n, 0x60 + n)]  # top row, numpad
+        keys += [(NEW_SESSION, 0x4E, "N"), (NEW_SESSION, 0x6B, "Num+")]
+        taken = []
+        for n, vk, name in keys:
+            if not _u32.RegisterHotKey(None, n, MOD_ALT | MOD_CONTROL | MOD_NOREPEAT, vk):
+                taken.append(name)
+        if taken:
+            _toast("Shortcuts unavailable", f"In use elsewhere: Ctrl+Alt+{', '.join(sorted(set(taken)))}")
+        msg = wintypes.MSG()
+        while _u32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+            if msg.message == WM_HOTKEY:
+                on_key(msg.wParam)
+
+    threading.Thread(target=_loop, daemon=True).start()
+
 # ── Main dock ─────────────────────────────────────────────────────────────────
 
 class Dock(tk.Tk):
@@ -1061,7 +1102,6 @@ class Dock(tk.Tk):
 
         self.title(f"Claude Dock {__version__}")
         self.configure(bg=C["bg"])
-        self.attributes("-topmost", True)
         self.resizable(True, True)
         self._set_window_icon()
         self._place()
@@ -1083,6 +1123,7 @@ class Dock(tk.Tk):
         if self._claude_ok and self.cfg["consented"]:
             _ensure_hooks()
         start_enter_watcher(lambda: self._cards)
+        start_hotkeys(lambda n: self.after(0, lambda: self._hotkey(n)))
 
         if not self.cfg.ready():
             self.after(200, self._setup)
@@ -1204,6 +1245,7 @@ class Dock(tk.Tk):
         card = Card(self._body, s, self._dismiss)
         card.pack(fill=tk.X)
         self._cards.append(card)
+        self._renumber()
         self._fit()
 
     def _dismiss(self, card: Card):
@@ -1214,7 +1256,30 @@ class Dock(tk.Tk):
         self._cards = [c for c in self._cards if c.winfo_exists()]
         if not self._cards:
             self._empty.pack()
+        self._renumber()
         self._fit()
+
+    def _renumber(self):
+        if not IS_WIN:
+            return
+        for i, card in enumerate(self._cards, 1):
+            card._num.config(text=str(i) if i <= 9 else "")
+
+    def _hotkey(self, n):
+        if n == 0:
+            self._toggle()
+        elif n == NEW_SESSION:
+            self._new()
+        elif n <= len(self._cards):
+            self._cards[n - 1]._s.focus()
+
+    def _toggle(self):
+        hwnd = int(self.wm_frame(), 16)
+        if self.state() == "normal" and _u32.GetForegroundWindow() == hwnd:
+            self.iconify()
+        else:
+            self.deiconify()
+            self.focus_force()
 
     def _setup(self):
         SetupDlg(self, self.cfg)
